@@ -3,6 +3,7 @@ import { Room, createRoom, cleanCode, dbUrl, peekGame } from './net.js';
 import * as motion from './motion.js';
 import * as slack from './slack.js';
 import { boardSvg } from './board.js';
+import { newer, askSite, justTried, update } from './update.js';
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
@@ -373,6 +374,7 @@ function render() {
   }
   // First in the title, so it still shows when the tab or taskbar button cuts it short.
   document.title = playing && isMyTurn() ? '(YOUR TURN) Cribbage' : 'Cribbage';
+  offerUpdate();
   if (!playing) { if (dialog.open && ['results', 'moves'].includes(dialog.dataset.kind)) dialog.close(); }
   else announce(s);
 }
@@ -400,7 +402,7 @@ function announce(s) {
 function finale(s) {
   clearTimeout(resultTimer);
   resultTimer = setTimeout(() => {
-    if (state()?.match !== s.match || state().phase !== 'over') return;
+    if (state()?.match !== s.match || state().phase !== 'over' || updating()) return;
     showResults();
     if (s.result.winner === pid) motion.celebrate(dialog);
   }, 1700);
@@ -414,7 +416,27 @@ function show(html, kind = '') {
   dialog.showModal();
   motion.openDialog(dialog);
 }
-dialog.addEventListener('click', (e) => { if (e.target === dialog) dialog.close(); });
+dialog.addEventListener('click', (e) => { if (e.target === dialog && !updating()) dialog.close(); });
+dialog.addEventListener('cancel', (e) => { if (updating()) e.preventDefault(); });
+
+// ---------- a newer version of the site ----------
+const updating = () => dialog.open && dialog.dataset.kind === 'update';
+
+/** Asks somebody with an old copy of the game to update. The game is on the server, so nothing is lost. */
+function offerUpdate() {
+  const played = isCribbage(state()) ? room.app : 0; // a Rackety game counts Rackety's versions, not ours
+  if (!newer(played) || updating() || room?.ended || busy) return;
+  // Once somebody has moved with the newer version, this one can't. Until then it can wait for a quiet moment.
+  const must = newer(played) === played;
+  const settled = !dialog.open && !selected.size && document.activeElement?.tagName !== 'INPUT' && !justTried();
+  if (!must && !settled) return;
+  show(`<h2>Time to update</h2><p>There’s a new version of Cribbage. Tap the button to get it. It only takes a moment, and your game will be just as you left it.</p>
+    ${justTried() ? '<p class="note">The new version is still on its way. Wait a minute, then tap again.</p>' : ''}
+    <div class="stack"><button class="btn main" data-do="update">Update now</button></div>`, 'update');
+}
+const checkForUpdate = async () => { if (document.visibilityState === 'visible') { await askSite(); render(); } };
+document.addEventListener('visibilitychange', checkForUpdate);
+setInterval(checkForUpdate, 5 * 60_000);
 
 function confirmBox(title, text, yes, onYes) {
   show(`<h2>${title}</h2><p>${text}</p><div class="stack"><button class="btn main" id="yes">${yes}</button><button class="btn" data-do="close">Cancel</button></div>`);
@@ -446,7 +468,8 @@ const HELP = `<h2>How to play</h2><p>Be the first to 121 points. The game counts
 
 function slackBox() {
   const s = state();
-  const now = s.slack || store.get('slack', null) || fromRackety('slack'); // what this device used last time saves typing
+  // What this device used last time saves typing. Rackety posts in a channel of its own, so only its member IDs are any use here.
+  const now = s.slack || store.get('slack', null) || { ...fromRackety('slack'), url: '' };
   show(`<h2>Slack notifications</h2><p>${s.slack ? 'On. ' : ''}Posts in a Slack channel when the game is waiting for somebody who isn’t looking at it. One person sets this up for both.</p>
     <form data-submit="slack"><label>Webhook address
       <input name="url" autocomplete="off" spellcheck="false" placeholder="https://hooks.slack.com/services/…" value="${esc(now?.url || '')}"></label>
@@ -489,6 +512,7 @@ function takeSeat(id) {
 
 // ---------- buttons ----------
 const actions = {
+  update() { const b = $('[data-do=update]', dialog); b.disabled = true; b.textContent = 'Updating…'; update(); },
   home() { location.hash = ''; },
   open(code) { location.hash = code; },
   help() { show(HELP); },
@@ -648,3 +672,4 @@ addEventListener('pointerup', (e) => endDrag(e, false));
 addEventListener('pointercancel', (e) => endDrag(e, true));
 
 route();
+checkForUpdate();

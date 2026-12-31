@@ -1,5 +1,5 @@
 // Two phones in headless Chrome play each other on a private local server, with real touch input.
-// Usage: npm run play-test [layout|dropouts|game]      The parts run side by side, each with its own server and browser.
+// Usage: npm run play-test [layout|dropouts|game|updates]      The parts run side by side, each with its own server and browser.
 // Needs Node 22+ and Chrome or Edge (set CHROME if it isn't found).
 // Never touches the live database or Slack. Prints a folder of screenshots: look at them.
 import { spawn } from 'node:child_process';
@@ -19,7 +19,7 @@ const chromePath = [
 ].find((p) => p && fs.existsSync(p));
 if (!chromePath) throw Error('Chrome not found. Set CHROME to the program.');
 
-const PARTS = ['layout', 'dropouts', 'game'];
+const PARTS = ['layout', 'dropouts', 'game', 'updates'];
 const part = process.argv[2];
 const shots = process.env.SHOTS || fs.mkdtempSync(path.join(os.tmpdir(), 'cribbage-shots-'));
 if (!part) {
@@ -109,7 +109,8 @@ async function phone(debug, host, name, width, height) {
     for(const e of document.querySelectorAll('.game .btn,.game .chip')) if(box(e).height<39) bad.push(e.textContent.trim()+' is too small');
     return [...new Set(bad)].join('; ')`);
   const go = (url) => cmd('Page.navigate', { url });
-  return { name, js, tap, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
+  const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code }); };
+  return { name, key, js, tap, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
 }
 
 const E = await import('../js/engine.js');
@@ -234,7 +235,10 @@ try {
 
   console.log('Slack');
   await until('Ann back online', () => ann.js(`return !document.querySelector('.offline')`), 20000);
+  await ann.js(`localStorage.setItem('rackety.slack', JSON.stringify({url:'https://hooks.slack.com/services/T0/B0/rackety',who:{bob:'U099ZZZZZ'}}))`);
   await ann.tap('[data-do=menu]'); await ann.tap('dialog [data-do=slack]');
+  ok('Rackety’s channel is not offered here', (await ann.js(`return document.querySelector('[name=url]').value`)) === '');
+  ok('but its member IDs are', (await ann.js(`return document.querySelector('[data-name=Bob]').value`)) === 'U099ZZZZZ');
   await ann.js(`document.querySelector('[name=url]').value='https://hooks.slack.com/services/T0/B0/xyz'; document.querySelector('[data-name=Bob]').value='U012AB3CD'`);
   await ann.shot('slack');
   await ann.tap('dialog [data-submit] .btn.main');
@@ -256,6 +260,64 @@ try {
   console.log(`       ${posts[0] || '(the hand ended instead)'}`);
   await hide('visible'); await wait(300);
 
+  }
+  if (part === 'updates') {
+  const open = 'dialog[open][data-kind=update]';
+  const asked = (p) => p.js(`return document.querySelector('${open}')?.innerText||''`);
+  const VERSION = await ann.js(`return (await import('/js/version.js')).VERSION`);
+  const saved = async () => (await fetch(`${ann.url}db/rooms/${code}/game.json`)).json();
+  const code = await ann.js('return location.hash.slice(1)');
+  /** Saves the game again as if this version of the site had moved. */
+  const write = async (app) => { const g = await saved(); const r = await fetch(`${ann.url}db/rooms/${code}/game.json`, { method: 'PUT', body: JSON.stringify({ v: g.v + 1, app, s: g.s }) }); await wait(400); return r.ok; };
+  /** Makes the site seem to have this version, and has the phone look. */
+  const site = (p, v) => p.js(`window.site=${v}; const real=window.real||=window.fetch; window.fetch=(u,o)=>/version\\.js\\?/.test(u)?Promise.resolve(new Response('export const VERSION = '+window.site+';')):real(u,o); document.dispatchEvent(new Event('visibilitychange')); await new Promise(r=>setTimeout(r,400))`);
+  const reloaded = async (p) => { await p.js('window.old=true'); await p.tap(`${open} [data-do=update]`); await until('the page to reload', () => p.js(`return !window.old&&!!document.querySelector('.hand .card')`).catch(() => false)); await wait(500); };
+
+  console.log('Updating');
+  ok('says nothing when up to date', !await asked(ann));
+  ok('moves carry the version', (await saved()).app === VERSION);
+  ok('a copy without a version is refused', !await write(undefined));
+  ok('so is an older one', !await write(VERSION - 1));
+  ok('the same version is not', await write(VERSION) && !await asked(ann));
+  await wait(1000);
+  const first = await ann.js(`return document.querySelector('.hand .card').dataset.id`);
+  await ann.tap(`.hand [data-id="${first}"]`);
+  await site(ann, VERSION + 1);
+  ok('waits while a card is lifted', await lifted(ann) === 1 && !await asked(ann));
+  await ann.tap(`.hand [data-id="${first}"]`); await wait(400);
+  ok('then asks', /Time to update/.test(await asked(ann)));
+  await ann.shot('update');
+  await ann.js(`document.querySelector('#dialog').click()`);
+  await ann.key('Escape', 27); await wait(200);
+  ok('cannot be brushed aside', !!await asked(ann));
+  await reloaded(ann);
+  ok('the button reloads into the same hand', await ann.js(`return document.querySelectorAll('.hand .card').length`) === 6 && !await asked(ann));
+  await site(ann, VERSION + 1);
+  ok('does not nag straight after updating', !await asked(ann));
+
+  ok('a newer version can play', await write(VERSION + 1));
+  await until('everybody to be asked', async () => await asked(ann) && await asked(bob)).catch(() => {});
+  ok('and then everybody is asked at once', !!await asked(ann) && !!await asked(bob));
+  ok('says so if the new version has not arrived', /still on its way/.test(await asked(ann)));
+  const { v } = await saved();
+  await bob.js(`document.querySelector('#dialog').close()`);
+  for (const c of (await bob.state()).hands[bob.pid].slice(-2)) await bob.tap(`.hand [data-id="${c}"]`);
+  await bob.tap('.actions [data-do=discard]'); await wait(500);
+  ok('an old copy cannot move', (await saved()).v === v && !!await asked(bob));
+
+  // A Rackety game has Rackety's version number, which means nothing here.
+  await fetch(`${ann.url}db/rooms/RCKTY/game.json`, { method: 'PUT', body: JSON.stringify({ v: 1, app: VERSION + 50, s: JSON.stringify({ players: [], phase: 'lobby' }) }) });
+  await bob.js(`sessionStorage.clear(); location.hash='RCKTY'`);
+  await until('the refusal', () => bob.js(`return /isn’t a Cribbage game/.test(document.body.innerText)`));
+  ok('a Rackety code does not ask for an update', !await asked(bob));
+
+  // Database rules from before versions existed refuse the extra field.
+  await bob.js(`location.hash=''`); await until('home', () => bob.at('[data-do=create]'));
+  await bob.js(`const real=window.fetch; window.fetch=(u,o)=>o?.method==='PUT'&&/"app":/.test(o.body)?Promise.resolve(new Response('{}',{status:401})):real(u,o)`);
+  await bob.tap('[data-do=create]'); await until('the name box', () => bob.at('[name=name]'));
+  await bob.js(`document.querySelector('[name=name]').value='Bob'`); await bob.tap('[data-submit=name] .btn');
+  await until('a seat', () => bob.at('.seats .dot'));
+  ok('still starts and plays games with the old rules', (await bob.state()).players.length === 1);
   }
   if (part === 'game') {
   console.log('To the end of the game');

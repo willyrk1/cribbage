@@ -15,7 +15,13 @@ Rackety's **Admin** page lists these games too and can deactivate them.
 
 ## Slack notifications (optional)
 
-In a game, open **☰ → Slack notifications**. If this device has set up Slack in Rackety, the form is already filled in; check it and press **Save**. Rackety's README explains how to get a webhook address. **Never put the address in this repository.**
+Each channel has its own webhook address. One Slack app can have several, so the app made for Rackety will do. Its messages carry that app's name; make a second app if you want them to come from "Cribbage".
+
+1. At <https://api.slack.com/apps>, open the app, then **Incoming Webhooks → Add New Webhook**. Pick the Cribbage channel, allow it, and copy the new address.
+2. In a game, open **☰ → Slack notifications** and paste it. If this device has set up Slack in Rackety, the member IDs are already filled in.
+3. Send a test message, then press **Save**. That device adds the same settings to every new game it starts.
+
+**Never put the address in this repository**: Slack switches off addresses it finds in public.
 
 It posts only when the game is waiting for somebody who has closed the page, locked their phone or switched away, so playing together makes no noise.
 
@@ -24,6 +30,10 @@ It posts only when the game is waiting for somebody who has closed the page, loc
 - **Lost signal, locked phone, closed browser:** open the link again. The device remembers who they are.
 - **Different phone or browser:** open the link and tap your name.
 - **Gone for good:** tap their name to remove them. That stops the game, and somebody else can join.
+
+## Updates
+
+When there's a new version, anyone with an older copy open sees **Time to update** and one button to press. The game asks the site when it opens, when you come back to it and every 5 minutes, and waits while a card is lifted. As soon as somebody plays with the new version, older copies can't move in that game.
 
 ## Rules used
 
@@ -43,4 +53,4 @@ This is built for people who trust each other. Anyone with a game's link can ope
 
 `npm test` checks the rules. `npm run play-test` has two headless phones play each other in Chrome.
 
-`js/engine.js` is the rules, `js/net.js` the syncing, `js/app.js` the screens, `js/board.js` the scoreboard, `js/motion.js` the animation, `js/slack.js` the Slack messages. `js/qrcode.js` is qrcode-generator 1.4.4 by Kazuhiko Arase (MIT).
+`js/engine.js` is the rules, `js/net.js` the syncing, `js/version.js` and `js/update.js` the version check, `js/app.js` the screens, `js/board.js` the scoreboard, `js/motion.js` the animation, `js/slack.js` the Slack messages. `js/qrcode.js` is qrcode-generator 1.4.4 by Kazuhiko Arase (MIT).
