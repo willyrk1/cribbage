@@ -13,7 +13,7 @@ const spotOf = (el) => {
 };
 const cards = () => document.querySelectorAll('#app [data-card]');
 
-let last = null; // what was drawn last: { code, match, score }
+let last = null; // what was drawn last: { code, match, score, pile }
 
 /** Call just before a redraw. */
 export const snapshot = () => new Map(still() ? [] : [...cards()].map((el) => [+el.dataset.card, spotOf(el)]));
@@ -56,21 +56,23 @@ function movePegs(players, was, now) {
 /** Call just after a redraw, with what snapshot() returned and what the screen now shows. */
 export function play(before, now) {
   const was = last?.code === now?.code ? last : null;
-  last = now && { code: now.code, match: now.match, round: now.round, score: { ...now.view.score } };
+  last = now && { code: now.code, match: now.match, round: now.round, score: { ...now.view.score }, pile: new Set([...document.querySelectorAll('.pile [data-card]')].map((el) => +el.dataset.card)) };
   if (still() || !now || !was) return; // arriving at a game: just show it
   const deck = $('#deck') && spotOf($('#deck'));
   const crib = $('#crib') && spotOf($('#crib'));
   const theirs = $('#theirs') && spotOf($('#theirs'));
   const dealt = now.round !== was.round || now.match !== was.match;
-  let n = 0;
+  let n = 0, played = 0;
   const here = new Set();
   for (const el of cards()) {
     const id = +el.dataset.card;
     here.add(id);
+    // Last cards play themselves, so several can arrive at once. They go down one after another.
+    const delay = last.pile.has(id) && !was.pile.has(id) ? 450 * played++ : 0;
     if (dealt && deck) fly(el, deck, { delay: 90 * n++ });
-    else if (before.has(id)) fly(el, before.get(id));
+    else if (before.has(id)) fly(el, before.get(id), { delay });
     else if (el.dataset.from === 'deck' && deck) fly(el, deck, { duration: 520, flip: true });
-    else if (el.dataset.from === 'theirs' && theirs) fly(el, { ...theirs, w: 34 });
+    else if (el.dataset.from === 'theirs' && theirs) fly(el, { ...theirs, w: 34 }, { delay });
     else fly(el, { ...spotOf(el), w: el.offsetWidth * 0.8 }, { duration: 260, delay: 60 * n++, flip: true });
   }
   if (!dealt && crib) now.tossed.filter((id) => before.has(id) && !here.has(id)).forEach((id, i) => flyBack(before.get(id), crib, i * 80));

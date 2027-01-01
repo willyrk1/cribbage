@@ -111,7 +111,7 @@ async function act(action) {
   if (busy) return false;
   busy = true;
   render();
-  const at = room, blocked = holdingUp(state(), otherId());
+  const at = room, blocked = holdingUp(room.state, otherId()); // the game itself, not this screen's view of it
   try {
     await at.commit(action);
     if (!blocked) tellOther(at);
@@ -138,7 +138,22 @@ async function tellOther({ state: s, code }) {
 }
 
 // ---------- the game as this screen shows it ----------
-const state = () => room?.state;
+let view = {}; // the last answer, as this is asked for many times a redraw
+/** The game as this person should see it. The other player may be a stage ahead or behind. */
+function state() {
+  const s = room?.state;
+  if (!s || !pid || !isCribbage(s)) return s;
+  const done = !!s.prev && store.get('games', {})[room.code]?.done === s.prev.t;
+  if (view.of !== s || view.pid !== pid || view.done !== done) view = { of: s, pid, done, seen: E.seenBy(s, pid, done) };
+  return view.seen;
+}
+/** This person has finished counting the hand on the screen. */
+function doneCounting(s) {
+  const games = store.get('games', {});
+  if (!s.show || s.phase !== 'play' || !games[room.code]) return;
+  games[room.code].done = s.t;
+  store.set('games', games);
+}
 const isCribbage = (s) => s?.game === 'cribbage';
 const player = (id) => state().players.find((p) => p.id === id);
 const nameOf = (id) => player(id)?.name || 'Someone';
@@ -149,7 +164,7 @@ const whose = (id) => (id === pid ? 'your' : `${nameOf(id)}’s`);
 /** Counting is done one hand at a time, each person at their own pace: 0 is the end of the play, then one step for each hand. */
 function step(s) {
   if (!s.show) return null;
-  const key = `${room.code}:${s.match}:${s.round}`;
+  const key = `${room.code}:${s.t}`;
   if (reveal.key !== key) reveal = { key, step: s.ready[pid] ? s.show.steps.length : 0 };
   return reveal.step;
 }
@@ -181,6 +196,7 @@ function eventText(e, reader) {
     }
     case 'deal': return `${who} dealt`;
     case 'toss': return `${who} chose cards for the crib`;
+    case 'lead': return `${who} led the first card`;
     case 'starter': return `${short(e.c)} was turned up`;
     case 'heels': return `${who} ${verb('gets', 'get')} 2 for turning up a jack`;
     case 'play': return `${who} played ${short(e.c)}${e.points ? `: ${e.why.join(' and ')} for ${e.points}` : ` (${e.count})`}`;
@@ -317,7 +333,7 @@ function trayHtml(s) {
   } else {
     hand = s.left[pid];
     const [c] = selected;
-    if (s.turn !== pid) hint = `Waiting for ${them} to play…`;
+    if (s.turn !== pid) hint = s.crib.length < 4 ? `Waiting for ${them} to choose for the crib…` : `Waiting for ${them} to play…`;
     else {
       hint = s.said === otherId() ? `${them} can’t go. Play another card.` : 'Tap a card, or drag it to the table.';
       if (c === undefined) action = button('Choose a card', 'play', true);
@@ -350,7 +366,7 @@ function render() {
   if (drag) return; // letting go redraws; replacing a card under a finger can lose the touch
   const s = state();
   const playing = s && isCribbage(s) && !room.ended && pid && player(pid) && s.phase !== 'lobby';
-  const moment = playing ? `${room.code}:${s.match}:${s.round}:${s.stage}:${s.stage === 'peg' ? s.t : ''}` : null;
+  const moment = playing ? `${room.code}:${s.match}:${s.round}:${s.stage}:${s.stage === 'peg' ? `${s.pile.length}${s.turn}` : ''}` : null;
   if (moment !== selectedFor) { selectedFor = moment; selected.clear(); }
   let html;
   if (!room) html = homeScreen();
@@ -459,7 +475,8 @@ const HELP = `<h2>How to play</h2><p>Be the first to 121 points. The game counts
   <li><b>The turned-up card</b> counts as part of both hands and the crib. If it’s a jack, the dealer gets 2.</li>
   <li><b>The play.</b> Take turns to put a card down, adding up as you go. Picture cards are 10 and aces are 1. The total can’t go past 31.</li>
   <li><b>Points as you play:</b> 2 for making 15 or 31, 2 for a pair, 6 for three of a kind, 12 for four, and a point a card for a run of three or more, in any order.</li>
-  <li><b>Go.</b> If you can’t play without passing 31, the game says “go” for you. The last one to play gets 1, and the count starts again.</li>
+  <li><b>Go.</b> If you can’t play without passing 31, the game says “go” for you. The last one to play gets 1, and the count starts again. Your last card is played for you.</li>
+  <li><b>No waiting.</b> If it’s not your crib, you can play your first card while the dealer is still choosing. After counting, you can start the next hand while the other player is still looking.</li>
   <li><b>Counting the hands.</b> 2 for every way to make 15, 2 for each pair, a point a card for each run, 4 or 5 for a flush, and 1 for the jack of the turned-up suit.</li>
   <li><b>The order matters.</b> The dealer counts last, crib and all, and the first to 121 wins on the spot.</li>
   <li><b>Missed something?</b> Tap the words above the table to see every move in this hand.</li>
@@ -558,7 +575,9 @@ const actions = {
   },
   ready() {
     if (dialog.open) dialog.close();
-    const { match, round } = state();
+    const now = state(), { match, round } = now;
+    doneCounting(now);
+    if (now !== room.state && now.show) return render(); // the other player has already moved on, so the next hand is waiting
     act((s) => (s.match === match && s.round === round ? E.ready(s, pid) : s)); // never skips a hand that was dealt meanwhile
   },
   results: showResults,

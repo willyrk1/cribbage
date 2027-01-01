@@ -38,10 +38,18 @@ When there's a new version, anyone with an older copy open sees **Time to update
 ## Rules used
 
 - Six cards each, two to the crib, first to 121. The low cut deals first, and the loser deals the next game.
+- A player's last card is played for them, because there is nothing to choose.
 - All counting is automatic, including "go", so there is no muggins (claiming points somebody missed).
 - 31 is 2 points. The last card, or the last before a go, is 1. A jack turned up is 2 to the dealer.
 - A four-card flush counts in the hand but not in the crib, which needs all five.
 - The first to reach 121 wins at once. Losing with 90 or less is a skunk, and 60 or less a double skunk. Each still counts as one game.
+
+## No waiting
+
+The two screens can be at different stages:
+
+- Whoever isn't dealing sees the turned-up card and can play their first card while the dealer is still choosing for the crib. The dealer sees neither card until they have chosen.
+- Whoever finishes counting first can start the next hand. The other player carries on counting, then catches up.
 
 ## Good to know
 
@@ -52,5 +60,7 @@ This is built for people who trust each other. Anyone with a game's link can ope
 `npm run dev` serves the game at <http://localhost:5179> with an in-memory stand-in for Firebase. To play as two people on one computer, open `localhost:5179` and `127.0.0.1:5179`.
 
 `npm test` checks the rules. `npm run play-test` has two headless phones play each other in Chrome.
+
+Some files are the same as Rackety's. `npm run shared` compares them if both projects' folders are next to each other, and `js/game.js` holds what differs.
 
 `js/engine.js` is the rules, `js/net.js` the syncing, `js/version.js` and `js/update.js` the version check, `js/app.js` the screens, `js/board.js` the scoreboard, `js/motion.js` the animation, `js/slack.js` the Slack messages. `js/qrcode.js` is qrcode-generator 1.4.4 by Kazuhiko Arase (MIT).

@@ -82,7 +82,7 @@ test('discarding, in either order, then the starter', () => {
   assert.throws(() => E.discard(s, 'a', cards('2c 2d')), /two cards/);
   assert.throws(() => E.discard(s, 'a', cards('2c 2c')), /two cards/);
   s = E.discard(s, 'a', cards('2c 3c'));
-  assert.ok(!E.awaits(s, 'a') && E.awaits(s, 'b') && s.starter === null);
+  assert.ok(E.hasDiscarded(s, 'a') && E.awaits(s, 'b') && s.starter === null);
   assert.equal(E.discard(s, 'a', cards('4c 6c')), s); // a retry changes nothing
   s = E.discard(s, 'b', cards('2d 3d'));
   assert.equal(s.stage, 'peg');
@@ -124,18 +124,58 @@ test('can’t go past 31; a repeated card changes nothing', () => {
 });
 test('a whole hand: last card, then hands counted in order', () => {
   // T T(20,pair b2) 6(26) 5(31,b2) | 6? a: 9 b: 4 a: 3 b: K
-  let s = run(pegging('Tc 6c 9c 3c', 'Td 5d 4d Kh'), 'aTc bTd a6c b5d a9c b4d a3c bKh');
+  let s = run(pegging('Tc 6c 9c 3c', 'Td 5d 4d Kh'), 'aTc bTd a6c b5d a9c b4d'); // with one card each, those play themselves
   assert.equal(s.stage, 'show');
+  assert.equal(s.pile.length, 8);
   assert.equal(s.log.filter((e) => e.k === 'last').at(-1).why[0], 'last card');
   assert.equal(s.show.before.score.b, 2 + 2 + 1);
   assert.deepEqual(s.show.steps.map((x) => [x.pid, x.crib]), [['a', false], ['b', false], ['b', true]]);
   assert.deepEqual(s.show.steps.at(-1).after.score, s.score);
-  s = E.ready(s, 'a');
-  assert.equal(s.stage, 'show');
-  assert.equal(E.ready(s, 'a'), s);
-  s = E.ready(s, 'b');
+  const counting = s;
+  s = E.ready(s, 'a'); // a goes on without waiting for b
   assert.equal(s.stage, 'discard');
   assert.equal(s.dealer, 'a');
+  assert.equal(E.ready(s, 'b'), s);
+  for (const k of ['stage', 'show', 'starter', 'pile', 'dealer', 'crib', 'round', 't', 'log', 'score', 'left', 'turn']) assert.deepEqual(E.seenBy(s, 'b')[k], counting[k], k);
+  assert.equal(E.seenBy(s, 'b', true), s);
+  assert.equal(E.seenBy(E.discard(s, 'a', s.hands.a.slice(0, 2)), 'b').round, 1);
+});
+test('a last card plays itself, but a choice of two does not', () => {
+  const s = run(pegging('Tc 6c 9c 3c', 'Td 5d 4d Kh'), 'aTc bTd a6c b5d a9c');
+  assert.deepEqual([s.left.a.length, s.left.b.length, s.turn], [1, 2, 'b']);
+});
+const choosing = (next, score = 0) => {
+  const s = E.startMatch(lobby());
+  return Object.assign(s, { next: C(next), dealer: 'b', hands: { a: cards('2c 3c 4c 6c 7c 8c'), b: cards('2d 3d 4d 6d 7d 8d') }, score: { a: 0, b: score } });
+};
+test('leading while the dealer is still choosing', () => {
+  let s = E.discard(choosing('Jh'), 'a', cards('2c 3c'));
+  assert.ok(E.awaits(s, 'a') && E.awaits(s, 'b'));
+  const ahead = E.seenBy(s, 'a');
+  assert.deepEqual([ahead.stage, ahead.turn, ahead.starter, ahead.score.b], ['peg', 'a', C('Jh'), 2]);
+  assert.equal(E.seenBy(s, 'b'), s);
+  assert.throws(() => E.playCard(s, 'a', C('2c')), /your cards/);
+  assert.throws(() => E.playCard(s, 'b', C('2d')), /right now/);
+  s = E.playCard(s, 'a', C('7c'));
+  assert.equal(E.playCard(s, 'a', C('7c')), s);
+  assert.throws(() => E.playCard(s, 'a', C('8c')), /right now/);
+  assert.ok(!E.awaits(s, 'a') && E.awaits(s, 'b'));
+  // Nothing the dealer is shown says what was led or turned up.
+  assert.deepEqual([s.starter, s.pile, s.score.b, s.log.at(-1).k, s.log.at(-1).c], [null, [], 0, 'lead', undefined]);
+  const led = E.seenBy(s, 'a');
+  assert.deepEqual([led.pile, led.turn, led.left.a.length], [[{ c: C('7c'), pid: 'a' }], 'b', 3]);
+  s = E.discard(s, 'b', cards('2d 3d'));
+  assert.deepEqual([s.stage, s.turn, s.pile, s.score.b, s.early], ['peg', 'b', led.pile, 2, null]);
+  assert.deepEqual(s.log.slice(-3).map((e) => e.k), ['starter', 'heels', 'play']);
+});
+test('no lead when a jack is about to win it for the dealer', () => {
+  const s = E.discard(choosing('Jh', 119), 'a', cards('2c 3c'));
+  assert.ok(!E.awaits(s, 'a') && E.seenBy(s, 'a') === s);
+  assert.equal(E.discard(s, 'b', cards('2d 3d')).result.winner, 'b');
+});
+test('the dealer choosing first changes nothing', () => {
+  const s = E.discard(choosing('5h'), 'b', cards('2d 3d'));
+  assert.ok(E.awaits(s, 'a') && !E.awaits(s, 'b') && E.seenBy(s, 'b') === s);
 });
 test('the first to count wins, even if the dealer has more', () => {
   const s = run(pegging('Tc 6c 9c 5c', 'Td 5d 4d Kh', { score: [119, 110] }), 'aTc bTd a6c b5d a9c b4d a5c bKh');
@@ -164,7 +204,8 @@ test('hundreds of random games all finish properly', () => {
       const who = s.players.map((p) => p.id).filter((id) => E.awaits(s, id));
       assert.ok(who.length, 'nobody can move');
       const pid = who[Math.floor(Math.random() * who.length)];
-      if (s.stage === 'discard') s = E.discard(s, pid, s.hands[pid].slice(0, 2));
+      if (s.stage === 'discard' && E.hasDiscarded(s, pid)) s = E.playCard(s, pid, s.hands[pid][0]);
+      else if (s.stage === 'discard') s = E.discard(s, pid, s.hands[pid].slice(0, 2));
       else if (s.stage === 'show') s = E.ready(s, pid);
       else {
         const ok = s.left[pid].filter((c) => E.fits(s, c));

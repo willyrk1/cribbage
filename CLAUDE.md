@@ -2,9 +2,17 @@
 
 This repository is meant to be public, so nothing private goes in it. The README covers the rules used and what each file does.
 
-It was modelled on Rackety (`C:\Code\rackety`); `net.js`, `slack.js`, the dev server and the page styles started as copies. A fix to one of those probably belongs in both.
+It was modelled on Rackety (`C:\Code\rackety`). The page styles and parts of `js/app.js` started as copies, so a fix to one of those may belong in both.
 
-## Shared with Rackety
+## Files shared with Rackety
+
+Some files are the same in both games: `js/net.js`, `js/slack.js`, `js/update.js`, `js/qrcode.js`, `tools/dev-server.mjs`, `tools/shared.mjs` and `tests/shared.test.mjs`. What differs between the games goes in `js/game.js`.
+
+- After changing one, run `npm run shared -- copy` to copy it to Rackety, then test, raise `VERSION` if players should have it, and commit in both. `npm test` fails while they differ.
+- `npm run shared` lists the differences. Copying replaces the other game's files, so check first that the newer change isn't over there.
+- Keep the files where they are. Browsers and GitHub hold on to old copies for some minutes after a push, so a page can briefly mix old and new files. `js/version.js` above all must not move: open copies look for it there.
+
+## Also shared with Rackety
 
 - **The live database and its rules.** They live in Rackety's repository (`database.rules.json`). A room holds `{ v, s }`, and `s` must stay under 20,000 characters. This game's states carry `game: 'cribbage'`, and other codes are refused politely. Rackety doesn't make the same check about ours.
 - **Rackety's Admin page** reads `players`, `phase` (`lobby`, `play`, `over`) and `round` from the state, so keep those names.
@@ -14,6 +22,7 @@ It was modelled on Rackety (`C:\Code\rackety`); `net.js`, `slack.js`, the dev se
 
 - Player IDs plus `-off` must stay under 20 characters (a database rule). `presence/ID-off` is when somebody put the page down.
 - Phones resend moves when the signal is bad, so an engine action that has already happened returns the state unchanged.
+- The two players can be at different stages (`seenBy` in the engine). Screens draw `state()`, this person's view; moves and Slack use `room.state`, the game itself. The card led early (`s.early`) must not reach the dealer's screen, the log or Slack before the dealer has chosen.
 - The engine counts all the hands at once (`s.show`); each screen reveals them at its own pace. Don't show `s.score` or `show` log entries before `counted(s)`.
 - The table is a size container, and its cards are sized from the height that is left.
 

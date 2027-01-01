@@ -91,6 +91,8 @@ export function newGame() {
     game: 'cribbage', phase: 'lobby', stage: null, players: [], dealer: null, hands: {}, left: {}, crib: [],
     starter: null, pile: [], from: 0, turn: null, said: null, score: {}, back: {}, ready: {}, wins: {},
     round: 0, match: 0, t: 0, log: [], show: null, result: null,
+    early: null, // the first card, led while the dealer is still choosing for the crib
+    prev: null, // the last hand, for whoever is still counting it
   };
 }
 
@@ -158,7 +160,7 @@ export function startMatch(state, rnd = Math.random) {
     note(s, 'cut', { pid: s.dealer, cards: { [ids[0]]: cut[0], [ids[1]]: cut[1] } });
   }
   for (const id of ids) { s.score[id] = 0; s.back[id] = 0; }
-  s.result = null;
+  s.result = null; s.prev = null;
   deal(s, rnd);
   return s;
 }
@@ -168,7 +170,7 @@ function deal(s, rnd) {
   s.round++;
   s.stage = 'discard';
   s.hands = {}; s.left = {}; s.crib = []; s.pile = []; s.from = 0;
-  s.ready = {}; s.show = null; s.turn = null; s.said = null;
+  s.ready = {}; s.show = null; s.turn = null; s.said = null; s.early = null;
   for (const p of s.players) s.hands[p.id] = sortCards(deck.splice(0, 6));
   s.next = deck[0]; // what the cut will turn up
   s.starter = null;
@@ -183,11 +185,16 @@ export const currentCount = (s) => total(currentCards(s));
 export const fits = (s, card) => currentCount(s) + valueOf(card) <= 31;
 const canPlay = (s, pid) => s.left[pid].some((c) => fits(s, c));
 
+/** The dealer never leads, so the other player needn't wait for them to choose for the crib (unless a jack is about to end the game). */
+const runsAhead = (s, pid) => s.phase === 'play' && s.stage === 'discard' && pid !== s.dealer && hasDiscarded(s, pid)
+  && !(rankOf(s.next) === 11 && s.score[s.dealer] + 2 >= TARGET);
+const mayLead = (s, pid) => runsAhead(s, pid) && s.early == null;
+
 /** Is the game waiting for this person? */
 export function awaits(s, pid) {
   if (s.phase === 'over') return !s.ready[pid] && !!s.ready[otherPlayer(s, pid)];
   if (s.phase !== 'play') return false;
-  if (s.stage === 'discard') return !hasDiscarded(s, pid);
+  if (s.stage === 'discard') return !hasDiscarded(s, pid) || mayLead(s, pid);
   if (s.stage === 'peg') return s.turn === pid;
   return !s.ready[pid];
 }
@@ -202,6 +209,15 @@ export function discard(state, pid, cards) {
   note(s, 'toss', { pid });
   if (s.crib.length < 4) return s;
   s.crib = sortCards(s.crib);
+  const { early } = s;
+  s.early = null;
+  s.log = s.log.filter((e) => e.k !== 'lead');
+  turnUp(s);
+  if (early != null && s.phase === 'play') lay(s, s.turn, early);
+  return s;
+}
+
+function turnUp(s) {
   s.starter = s.next;
   s.stage = 'peg';
   s.left = clone(s.hands);
@@ -211,40 +227,73 @@ export function discard(state, pid, cards) {
     note(s, 'heels', { pid: s.dealer, points: 2 });
     peg(s, s.dealer, 2);
   }
+}
+
+/**
+ * The game as this person should see it, because the two can be at different stages:
+ * - somebody who hasn't finished counting the last hand (`done`) still sees that one, though the next has been dealt;
+ * - somebody who isn't dealing sees the turned-up card, and can lead, before the dealer has chosen for the crib.
+ */
+export function seenBy(state, pid, done = false) {
+  if (state?.phase !== 'play' || state.stage !== 'discard' || !state.hands[pid]) return state;
+  if (!hasDiscarded(state, pid)) {
+    if (!state.prev || done) return state;
+    return { ...state, ...state.prev, stage: 'show', log: state.log.filter((e) => e.round <= state.prev.round) };
+  }
+  if (!runsAhead(state, pid)) return state;
+  const s = clone(state);
+  const led = s.early != null;
+  if (led) { s.t--; s.log = s.log.filter((e) => e.k !== 'lead'); }
+  turnUp(s);
+  if (led) { s.t++; lay(s, pid, s.early); }
   return s;
 }
 
 export function playCard(state, pid, card) {
-  if (state.pile.some((p) => p.c === card)) return state;
+  if (state.pile.some((p) => p.c === card) || state.early === card) return state;
+  if (mayLead(state, pid)) {
+    if (!state.hands[pid].includes(card)) throw new RuleError('That isn’t one of your cards.');
+    const s = clone(state);
+    s.t++;
+    s.early = card;
+    note(s, 'lead', { pid }); // not which card: the dealer mustn't know yet
+    return s;
+  }
   if (state.phase !== 'play' || state.stage !== 'peg') throw new RuleError('You can’t play a card right now.');
   if (state.turn !== pid) throw new RuleError('It’s not your turn.');
   if (!state.left[pid].includes(card)) throw new RuleError('That isn’t one of your cards.');
   if (!fits(state, card)) throw new RuleError('That would go past 31.');
   const s = clone(state);
-  const other = otherPlayer(s, pid);
   s.t++;
+  lay(s, pid, card);
+  // Nobody has to wait for a last card: there is no choice about it.
+  while (s.stage === 'peg' && s.phase === 'play' && s.left[s.turn].length === 1) lay(s, s.turn, s.left[s.turn][0]);
+  return s;
+}
+
+function lay(s, pid, card) {
+  const other = otherPlayer(s, pid);
   s.left[pid] = s.left[pid].filter((c) => c !== card);
   s.pile.push({ c: card, pid });
   const { points, why } = pegPoints(currentCards(s));
   const count = currentCount(s);
   note(s, 'play', { pid, c: card, count, points, why });
-  if (peg(s, pid, points)) return s;
+  if (peg(s, pid, points)) return;
 
   // "Go" is said for people: there is never a choice about it.
   if (count < 31) {
-    if (canPlay(s, other)) { s.turn = other; return s; }
+    if (canPlay(s, other)) { s.turn = other; return; }
     if (s.left[other].length && s.said !== other) { s.said = other; note(s, 'go', { pid: other, count }); }
-    if (canPlay(s, pid)) return s;
+    if (canPlay(s, pid)) return;
     const last = !s.left[pid].length && !s.left[other].length;
     note(s, 'last', { pid, points: 1, why: [last ? 'last card' : 'go'] });
-    if (peg(s, pid, 1)) return s;
+    if (peg(s, pid, 1)) return;
   }
   s.from = s.pile.length;
   s.said = null;
   if (s.left[other].length) s.turn = other;
   else if (s.left[pid].length) s.turn = pid;
   else showHands(s);
-  return s;
 }
 
 /** Counts everything at once, in the proper order. Screens then reveal it one step at a time. */
@@ -264,14 +313,17 @@ function showHands(s) {
   }
 }
 
-/** Both people say when they have finished looking, then the next hand (or game) is dealt. */
+/** The first to finish counting deals the next hand, and the other catches up (see seenBy). A new game needs both to agree. */
 export function ready(state, pid, rnd = Math.random) {
   const looking = state.phase === 'over' || (state.phase === 'play' && state.stage === 'show');
   if (!looking || state.ready[pid]) return state;
   const s = clone(state);
-  s.ready[pid] = true;
-  if (!s.players.every((p) => s.ready[p.id])) return s;
-  if (s.phase === 'over') return startMatch(s, rnd);
+  if (s.phase === 'over') {
+    s.ready[pid] = true;
+    return s.players.every((p) => s.ready[p.id]) ? startMatch(s, rnd) : s;
+  }
+  const { t, round, dealer, starter, pile, from, left, crib, show } = s;
+  s.prev = { t, round, dealer, starter, pile, from, left, crib, show };
   s.t++;
   s.dealer = otherPlayer(s, s.dealer);
   deal(s, rnd);

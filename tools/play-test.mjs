@@ -1,5 +1,5 @@
 // Two phones in headless Chrome play each other on a private local server, with real touch input.
-// Usage: npm run play-test [layout|dropouts|game|updates]      The parts run side by side, each with its own server and browser.
+// Usage: npm run play-test [layout|dropouts|game|updates|ahead]      The parts run side by side, each with its own server and browser.
 // Needs Node 22+ and Chrome or Edge (set CHROME if it isn't found).
 // Never touches the live database or Slack. Prints a folder of screenshots: look at them.
 import { spawn } from 'node:child_process';
@@ -19,7 +19,7 @@ const chromePath = [
 ].find((p) => p && fs.existsSync(p));
 if (!chromePath) throw Error('Chrome not found. Set CHROME to the program.');
 
-const PARTS = ['layout', 'dropouts', 'game', 'updates'];
+const PARTS = ['layout', 'dropouts', 'game', 'updates', 'ahead'];
 const part = process.argv[2];
 const shots = process.env.SHOTS || fs.mkdtempSync(path.join(os.tmpdir(), 'cribbage-shots-'));
 if (!part) {
@@ -118,11 +118,12 @@ const shown = (p) => p.js(`return document.querySelector('.actions .btn.main:not
 const lifted = (p) => p.js(`return document.querySelectorAll('.hand .sel').length`);
 
 /** One tap-driven move by whoever the game is waiting for. Returns what it was. */
-async function move(phones, s) {
+async function move(phones, game) {
   for (const p of phones) {
+    const s = E.seenBy(game, p.pid, !!game.prev && p.done === game.prev.t); // the two can be at different stages
     if (s.show && await shown(p) === 'next') { await p.tap('[data-do=next]'); return 'count'; }
     if (!E.awaits(s, p.pid) && !(s.phase === 'over')) continue;
-    if (s.show) { await until(`${p.name} next hand`, async () => await shown(p) === 'ready'); await p.tap('.actions [data-do=ready]'); await until('ready', async () => (await p.state()).t !== s.t || (await p.state()).ready[p.pid]); return 'ready'; }
+    if (s.show) { await until(`${p.name} next hand`, async () => await shown(p) === 'ready'); p.done = s.t; await p.tap('.actions [data-do=ready]'); await until('the next hand', () => p.js(`return document.querySelectorAll('.hand .card').length===6`)); return 'ready'; }
     if (s.stage === 'discard') {
       await until(`${p.name}’s six cards`, () => p.js(`return document.querySelectorAll('.hand .card').length===6 && !document.querySelector('.hand .sel')`));
       for (const c of s.hands[p.pid].slice(-2)) await p.tap(`.hand [data-id="${c}"]`);
@@ -135,10 +136,10 @@ async function move(phones, s) {
       await until('a card lifted', async () => await lifted(p) === 1);
       await p.tap('.actions [data-do=play]');
     }
-    await until('the move to arrive', async () => (await p.state()).t !== s.t);
+    await until('the move to arrive', async () => (await p.state()).t !== game.t);
     return s.stage;
   }
-  throw Error(`Nobody can move: ${s.phase} ${s.stage}`);
+  throw Error(`Nobody can move: ${game.phase} ${game.stage}`);
 }
 
 const close = () => { server.kill(); chrome.kill(); };
@@ -198,13 +199,13 @@ try {
   for (let i = 1; i <= s.show.steps.length; i++) { await ann.tap('[data-do=next]'); await wait(700); if (i === 1) await everywhere('counting'); else await ann.shot(`counting-${i}`); }
   const want = s.score[ann.pid];
   ok('the score on screen is right after counting', +(await ann.js(`return document.querySelectorAll('.chip b')[1].textContent`)) === want);
-  while ((await ann.state()).round === 1) await move(both, await ann.state());
+  for (const p of both) while (p.done !== s.t) await move([p], await ann.state());
   await until('the second deal', () => bob.js(`return document.querySelectorAll('.hand .card').length===6`));
 
   }
   if (part === 'dropouts') {
   console.log('Dragging, reloading and dropping out');
-  for (const p of both) { s = await ann.state(); while (E.awaits(s, p.pid) && s.stage === 'discard') { await wait(1000); await move([p], s); s = await ann.state(); } }
+  for (const p of both) { s = await ann.state(); while (!E.hasDiscarded(s, p.pid)) { await wait(1000); await move([p], s); s = await ann.state(); } }
   await wait(900);
   s = await ann.state();
   const [turn, idle] = s.turn === ann.pid ? both : [bob, ann];
@@ -318,6 +319,66 @@ try {
   await bob.js(`document.querySelector('[name=name]').value='Bob'`); await bob.tap('[data-submit=name] .btn');
   await until('a seat', () => bob.at('.seats .dot'));
   ok('still starts and plays games with the old rules', (await bob.state()).players.length === 1);
+  }
+  if (part === 'ahead') {
+  console.log('One player ahead of the other');
+  const count = (p, sel) => p.js(`return document.querySelectorAll('${sel}').length`);
+  const text = (p) => p.js('return document.body.innerText');
+  s = await ann.state();
+  const [dealer, first] = s.dealer === ann.pid ? both : [bob, ann];
+  await move([first], s);
+  await until('the turned-up card', () => first.at('#deck .card:not(.down)'));
+  ok('whoever leads sees the turned-up card at once', /Your turn/.test(await text(first)));
+  ok('the dealer does not', !await count(dealer, '#deck .card:not(.down)'));
+  s = await ann.state();
+  const lead = s.hands[first.pid][0];
+  // The dealer finishing must not put down a card that is being considered, so lift one on each side.
+  await dealer.tap(`.hand [data-id="${s.hands[dealer.pid][0]}"]`);
+  await first.tap(`.hand [data-id="${lead}"]`);
+  await first.js(`const c=location.hash.slice(1), at='/db/rooms/'+c+'/game.json', g=await (await fetch(at)).json(); await fetch(at,{method:'PUT',body:JSON.stringify({...g,v:g.v+1,s:JSON.stringify({...JSON.parse(g.s),slack:{url:'https://hooks.slack.com/services/T0/B0/xyz',who:{}}})})})`);
+  const look = (v) => dealer.js(`Object.defineProperty(document,'visibilityState',{value:'${v}',configurable:true}); document.dispatchEvent(new Event('visibilitychange'))`);
+  await look('hidden'); await wait(400);
+  await first.tap('.actions [data-do=play]');
+  await until('the Slack message', () => first.js('return posts.length'));
+  const [post] = await first.js('return posts');
+  ok('Slack tells the dealer, but not which card', /led the first card/.test(post) && !/[♣♦♥♠]/.test(post), post);
+  await look('visible');
+  await until('the early card', () => first.at(`.pile [data-card="${lead}"]`)); await wait(500);
+  ok('the card led early is on the table', (await count(first, '.hand .card')) === 3 && /to choose for the crib/.test(await text(first)));
+  ok('the dealer sees that, but not which card', /led the first card/.test(await text(dealer)) && !await count(dealer, '.pile .card'));
+  ok('and keeps the card they had lifted', await lifted(dealer) === 1);
+  await first.shot('led-early'); await dealer.shot('dealer-still-choosing');
+  await first.js('location.reload()'); await wait(300);
+  await until('the early card after a reload', () => first.at(`.pile [data-card="${lead}"]`));
+  await dealer.tap(`.hand [data-id="${s.hands[dealer.pid][1]}"]`);
+  await dealer.tap('.actions [data-do=discard]');
+  await until('the lead', () => dealer.at(`.pile [data-card="${lead}"]`));
+  ok('the dealer then sees it and plays', /Your turn/.test(await text(dealer)));
+
+  let before;
+  for (s = await ann.state(); s.stage === 'peg'; s = await ann.state()) { before = s; await move(both, s); }
+  ok('last cards played themselves', s.pile.length === 8 && s.pile.length - before.pile.length > 1, `${before.pile.length} then ${s.pile.length}`);
+  await wait(1800); await ann.shot('last-cards-ann'); await bob.shot('last-cards-bob');
+  for (const p of both) { const bad = await p.layout(); ok(`${p.name}’s screen fits all that`, !bad, bad); }
+
+  await bob.tap('[data-do=next]');
+  const bobSaw = await text(bob);
+  while ((await ann.state()).round === 1) await move([ann], await ann.state());
+  await move([ann], await ann.state()); await wait(400);
+  ok('Ann is choosing in the next hand', (await ann.state()).hands[ann.pid].length === 4);
+  ok('Bob is still counting, undisturbed', await text(bob) === bobSaw, await text(bob));
+  await bob.js('location.reload()'); await wait(300);
+  await until('the count after a reload', () => bob.at('[data-do=next]'));
+  while (await shown(bob) === 'next') await bob.tap('[data-do=next]');
+  await bob.tap('.actions [data-do=ready]');
+  await until('Bob’s next hand', async () => (await count(bob, '.hand .card')) === 6);
+  ok('then Bob catches up', (await ann.state()).round === 2);
+  bob.done = (await ann.state()).prev.t;
+  await bob.js('location.reload()'); await wait(300);
+  await until('the hand after a reload', async () => (await count(bob, '.hand .card')) === 6);
+  ok('and does not count it twice', true);
+  await move([bob], await ann.state());
+  ok('and plays on', (await ann.state()).hands[bob.pid].length === 4);
   }
   if (part === 'game') {
   console.log('To the end of the game');
