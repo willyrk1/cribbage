@@ -4,6 +4,10 @@ import * as motion from './motion.js';
 import * as slack from './slack.js';
 import { boardSvg } from './board.js';
 import { newer, askSite, justTried, update } from './update.js';
+import { VERSION } from './version.js';
+
+/** A browser can have kept some older files. Old rules with a new version number once lost a card, so nobody plays like that. */
+const mixed = [4, E.RULES].some((v) => v !== VERSION);
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
@@ -109,14 +113,15 @@ async function checkMyGames() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { checkMyGames(); render(); } });
 
-async function act(action) {
-  if (busy) return false;
+/** `tell` is false for changes that aren't moves. */
+async function act(action, tell = true) {
+  if (busy || mixed) return false;
   busy = true;
   render();
-  const at = room, blocked = holdingUp(room.state, otherId()); // the game itself, not this screen's view of it
+  const at = room;
   try {
     await at.commit(action);
-    if (!blocked) tellOther(at);
+    if (tell) tellOther(at);
     return true;
   } catch (e) {
     toast(e.message);
@@ -127,16 +132,32 @@ async function act(action) {
   }
 }
 
-/** Is this person the only one the game is waiting for? */
-const holdingUp = (s, id) => !!s && !!id && E.awaits(s, id) && !E.awaits(s, E.otherPlayer(s, id));
+let unsure = null; // a move the other player was there for, but may not have seen: { code, at }, in the server's time
+const GLANCE = 90_000; // leaving within this long of a move counts as not having seen it. Longer than it takes to notice a lost connection
 
-/** Tell the other player on Slack that the game is waiting for them, unless they are looking at it. */
-async function tellOther({ state: s, code }) {
+/** Tells the other player on Slack that they have something to do, unless they are looking at the game. Once for each time they are away. */
+async function tellOther(at) {
+  const { state: s, code, presence } = at;
   const other = s.players.find((p) => p.id !== pid);
-  if (!s.slack || !other || !holdingUp(s, other.id) || room?.isOnline(other.id)) return;
+  unsure = null;
+  if (!s.slack || !other || !E.awaits(s, other.id)) return;
+  if (at.isOnline(other.id)) { unsure = { code, at: Date.now() + at.clockSkew }; return; }
+  const games = store.get('games', {}), seenAt = presence[other.id] || 0;
+  if (!games[code] || games[code].told === seenAt) return;
+  const remember = (told) => { const all = store.get('games', {}); if (all[code]) { all[code].told = told; store.set('games', all); } };
+  remember(seenAt);
   const news = s.phase === 'over' ? `${nameOf(pid)} wants to play again` : moveText(s, null);
   const sent = await slack.post(s.slack.url, slack.turnText(s.slack, other.name, news, linkFor(code)));
+  if (!sent) remember(null);
   if (!sent) toast(`Slack didn’t take the message, so ${other.name} may not know it’s their turn.`);
+}
+
+/** Somebody who was there for a move and left straight afterwards without making theirs is told after all. */
+function checkUnsure() {
+  const other = otherId();
+  if (!unsure || room?.code !== unsure.code || !other || room.isOnline(other)) return;
+  const left = Math.max(room.presence[other] || 0, room.presence[other + '-off'] || 0);
+  if (left - unsure.at < GLANCE) tellOther(room); else unsure = null;
 }
 
 // ---------- the game as this screen shows it ----------
@@ -402,6 +423,7 @@ function render() {
   // First in the title, so it still shows when the tab or taskbar button cuts it short.
   document.title = playing && isMyTurn() ? '(YOUR TURN) Cribbage' : 'Cribbage';
   offerUpdate();
+  if (playing) checkUnsure();
   if (!playing) { if (dialog.open && ['results', 'moves'].includes(dialog.dataset.kind)) dialog.close(); }
   else announce(s);
 }
@@ -449,8 +471,16 @@ dialog.addEventListener('cancel', (e) => { if (updating()) e.preventDefault(); }
 // ---------- a newer version of the site ----------
 const updating = () => dialog.open && dialog.dataset.kind === 'update';
 
+let refetching = false;
+const canRemember = () => { try { sessionStorage.setItem('cribbage.test', '1'); return true; } catch { return false; } };
+
 /** Asks somebody with an old copy of the game to update. The game is on the server, so nothing is lost. */
 function offerUpdate() {
+  if (mixed && !updating() && !refetching) {
+    // Nothing to ask: this only fetches the files again. Without storage there is no telling whether that was just tried.
+    if (canRemember() && !justTried()) { refetching = true; return void update(); }
+    return show('<h2>Almost there</h2><p>Part of the new version is still on its way. Wait a minute, then tap the button. Your game is safe.</p><div class="stack"><button class="btn main" data-do="update">Try again</button></div>', 'update');
+  }
   const played = isCribbage(state()) ? room.app : 0; // a Rackety game counts Rackety's versions, not ours
   if (!newer(played) || updating() || room?.ended || busy) return;
   // Once somebody has moved with the newer version, this one can't. Until then it can wait for a quiet moment.
@@ -556,7 +586,7 @@ const actions = {
   },
   async slackOff() {
     dialog.close();
-    if (await act(({ slack: _, ...s }) => s)) { store.set('slack', null); toast('Slack notifications are off.'); }
+    if (await act(({ slack: _, ...s }) => s, false)) { store.set('slack', null); toast('Slack notifications are off.'); }
   },
   async create() {
     if (busy) return;
@@ -642,7 +672,7 @@ document.addEventListener('submit', async (e) => {
     const set = slackForm();
     if (!set) return;
     dialog.close();
-    if (await act((s) => ({ ...s, slack: set }))) { store.set('slack', set); toast('Slack notifications are on.'); }
+    if (await act((s) => ({ ...s, slack: set }), false)) { store.set('slack', set); toast('Slack notifications are on.'); }
   } else if (form.dataset.submit === 'name') {
     const name = value.get('name').trim();
     const id = 'p' + Array.from(crypto.getRandomValues(new Uint32Array(2)), (x) => x.toString(36)).join(''); // with "-off" the rules allow under 20 characters

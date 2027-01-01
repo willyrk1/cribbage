@@ -23,7 +23,7 @@ Each channel has its own webhook address. One Slack app can have several, so the
 
 **Never put the address in this repository**: Slack switches off addresses it finds in public.
 
-It posts only when the game is waiting for somebody who has closed the page, locked their phone or switched away, so playing together makes no noise.
+It posts only when the game is waiting for somebody who has closed the page, locked their phone or switched away, so playing together makes no noise. Somebody who leaves within a minute and a half of the other's move, without making theirs, is told too, as long as the other still has the game open. There is one message for each time somebody is away.
 
 ## If someone drops out
 

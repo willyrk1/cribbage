@@ -61,6 +61,7 @@ async function phone(debug, host, name, width, height) {
   ws.onmessage = ({ data }) => {
     const m = JSON.parse(data);
     if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+    if (m.method === 'Fetch.requestPaused') return void stale(m.params);
     pending.get(m.id)?.(m); pending.delete(m.id);
   };
   const cmd = async (method, params = {}) => {
@@ -75,6 +76,14 @@ async function phone(debug, host, name, width, height) {
     const r = await cmd('Runtime.evaluate', { expression: `(async()=>{${code}})()`, awaitPromise: true, returnByValue: true });
     if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
     return r.result.value;
+  };
+  /** From now on this phone has an older engine.js, `times` times over: as when the browser kept it. */
+  let oldCopies = 0;
+  const keepOldRules = async (times) => { oldCopies = times; await cmd('Fetch.enable', { patterns: [{ urlPattern: '*/js/engine.js' }] }); };
+  const stale = async ({ requestId, request }) => {
+    if (oldCopies-- <= 0) return cmd('Fetch.continueRequest', { requestId });
+    const body = (await (await fetch(request.url)).text()).replace(/RULES = \d+/, 'RULES = 1');
+    await cmd('Fetch.fulfillRequest', { requestId, responseCode: 200, responseHeaders: [{ name: 'content-type', value: 'text/javascript' }], body: Buffer.from(body).toString('base64') });
   };
   const size = (w, h) => cmd('Emulation.setDeviceMetricsOverride', { width: w, height: h, deviceScaleFactor: 2, mobile: true });
   const calm = (on) => cmd('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: on ? 'reduce' : 'no-preference' }] });
@@ -111,7 +120,7 @@ async function phone(debug, host, name, width, height) {
     return [...new Set(bad)].join('; ')`);
   const go = (url) => cmd('Page.navigate', { url });
   const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code }); };
-  return { name, key, js, tap, poke, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
+  return { name, key, js, tap, poke, keepOldRules, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
 }
 
 const E = await import('../js/engine.js');
@@ -129,7 +138,7 @@ async function move(phones, game) {
     if (!E.awaits(s, p.pid) && !(s.phase === 'over')) continue;
     if (s.show) { await until(`${p.name} next hand`, async () => await shown(p) === 'ready'); p.done = s.t; await p.tap('.actions [data-do=ready]'); await until('the next hand', () => p.js(`return document.querySelectorAll('.hand .card').length===6`)); return 'ready'; }
     if (s.stage === 'discard') {
-      await until(`${p.name}’s six cards`, () => p.js(`return document.querySelectorAll('.hand .card').length===6 && !document.querySelector('.hand .sel')`));
+      await until(`${p.name}’s six cards`, () => p.js(`return document.querySelectorAll('.hand .card').length===6 && !document.querySelector('.hand .sel') && !document.querySelector('.hand .moving')`)); // dealt cards are still flying in, and a tap would miss them
       for (const c of s.hands[p.pid].slice(-2)) await p.tap(`.hand [data-id="${c}"]`);
       await until('two lifted cards', async () => await lifted(p) === 2);
       await p.tap('.actions [data-do=discard]');
@@ -195,7 +204,7 @@ try {
     await wait(700);
     for (const p of both) { const bad = await p.layout(); if (bad) ok(`${p.name} after ${did}`, false, bad); }
     s = await ann.state();
-    if (s.stage === 'peg' && s.pile.length === 5 && !pileShots++) await everywhere('the play');
+    if (s.stage === 'peg' && s.pile.length >= 4 && !pileShots++) await everywhere('the play');
   }
   await until('the end of the play', async () => await shown(ann) === 'next');
   await ann.shot('end-of-play');
@@ -261,8 +270,28 @@ try {
   await wait(500);
   s = await ann.state();
   const posts = await ann.js('return posts');
-  ok('one message when Bob has put his phone down', s.show ? posts.length === 0 : posts.length === 1 && posts[0].startsWith('<@U012AB3CD>, it’s your turn in Cribbage!'), JSON.stringify(posts));
-  console.log(`       ${posts[0] || '(the hand ended instead)'}`);
+  ok('one message when Bob has put his phone down', posts.length === 1 && posts[0].startsWith('<@U012AB3CD>, it’s your turn in Cribbage!'), JSON.stringify(posts));
+  console.log(`       ${posts[0]}`);
+  await hide('visible'); await wait(300); await hide('hidden'); await wait(500);
+  ok('a later glance at it does not bring another', (await ann.js('return posts.length')) === 1);
+  await hide('visible'); await wait(300);
+  await until('Ann to move while Bob looks', async () => {
+    s = await ann.state();
+    if (s.stage === 'peg' && s.turn === ann.pid && s.left[ann.pid].length > 2) { await move([ann], s); s = await ann.state(); return s.turn === bob.pid; }
+    await move(both, s); return false;
+  }, 40000);
+  await wait(300); await ann.js('posts.length=0');
+  await hide('hidden'); await wait(500);
+  ok('Bob is told if he leaves straight after Ann’s move', (await ann.js('return posts.length')) === 1, JSON.stringify(await ann.js('return posts')));
+  await hide('visible'); await wait(300);
+  while (!(await ann.state()).show) await move(both, await ann.state());
+  await wait(300); await hide('hidden'); await wait(500); await ann.js('posts.length=0');
+  const before = (await ann.state()).round;
+  // Forget that he was told, as if he had looked in and left again long after the last move.
+  await ann.js(`const g=JSON.parse(localStorage.getItem('cribbage.games')); for (const k in g) delete g[k].told; localStorage.setItem('cribbage.games',JSON.stringify(g))`);
+  while ((await ann.state()).round === before) await move([ann], await ann.state());
+  await wait(500);
+  ok('and when Ann goes on to the next hand without him', (await ann.js('return posts.length')) === 1, JSON.stringify(await ann.js('return posts')));
   await hide('visible'); await wait(300);
 
   }
@@ -309,6 +338,16 @@ try {
   for (const c of (await bob.state()).hands[bob.pid].slice(-2)) await bob.tap(`.hand [data-id="${c}"]`);
   await bob.poke(await bob.at('.actions [data-do=discard]')); await wait(500); // the question may be in the way, which is the point
   ok('an old copy cannot move', (await saved()).v === v && !!await asked(bob));
+
+  // The browser kept an older file: it is fetched again without asking, and nobody can play until it arrives.
+  await ann.js(`sessionStorage.clear(); document.querySelector('#dialog').close()`);
+  await ann.keepOldRules(1); await ann.js('window.old=true').catch(() => {}); await ann.go(ann.url + '?again#' + code);
+  await until('the right files', () => ann.js(`return (await import('/js/engine.js')).RULES===${VERSION} && !!document.querySelector('.hand .card')`).catch(() => false), 15000).catch(() => {});
+  ok('an old file left in the browser is replaced', await ann.js(`return (await import('/js/engine.js')).RULES===${VERSION} && performance.getEntriesByType('navigation')[0].type==='reload'`));
+  await ann.js('sessionStorage.clear()'); await ann.keepOldRules(99); await ann.go(ann.url + '?more#' + code);
+  await until('the explanation', () => ann.js(`return /Almost there/.test(document.querySelector('${open}')?.innerText||'')`).catch(() => false), 15000).catch(() => {});
+  ok('or says so if it cannot be yet', /Almost there/.test(await asked(ann)));
+  await ann.keepOldRules(0);
 
   // A Rackety game has Rackety's version number, which means nothing here.
   await fetch(`${ann.url}db/rooms/RCKTY/game.json`, { method: 'PUT', body: JSON.stringify({ v: 1, app: VERSION + 50, s: JSON.stringify({ players: [], phase: 'lobby' }) }) });

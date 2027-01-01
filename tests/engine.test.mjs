@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import * as E from '../js/engine.js';
 
 const RANKS = 'A23456789TJQK', SUITS = 'cdhs';
@@ -17,6 +18,15 @@ const pegging = (a, b, { starter = 'Kd', score = [0, 0] } = {}) => {
 };
 const run = (s, moves) => moves.split(' ').reduce((x, m) => E.playCard(x, m[0], C(m.slice(1))), s);
 
+test('the three version numbers agree', () => {
+  const number = (file, re) => Number(re.exec(fs.readFileSync(new URL(`../js/${file}`, import.meta.url), 'utf8'))[1]);
+  const version = number('version.js', /VERSION = (\d+)/);
+  assert.deepEqual([E.RULES, number('app.js', /mixed = \[(\d+),/)], [version, version]);
+});
+test('a card led early and then lost by old rules can be led again', () => {
+  const s = { ...pegging('Tc 9c 2c 5c', 'Td Qd 8d 7d'), early: C('Tc') };
+  assert.equal(E.playCard(s, 'a', C('Tc')).pile.length, 1);
+});
 test('well-known hands', () => {
   assert.equal(count('5c 5d 5h Js', '5s'), 29);
   assert.equal(count('5c 5d 5h 5s', 'Jc'), 28);

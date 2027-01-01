@@ -5,6 +5,9 @@
 
 export class RuleError extends Error {}
 
+/** Always the same as VERSION in version.js. Browsers can mix old and new files, and the game won't go on until these agree. */
+export const RULES = 4;
+
 export const TARGET = 121;
 export const MAX_PLAYERS = 2;
 const LOG_SIZE = 40;
@@ -250,7 +253,7 @@ export function seenBy(state, pid, done = false) {
 }
 
 export function playCard(state, pid, card) {
-  if (state.pile.some((p) => p.c === card) || state.early === card) return state;
+  if (state.pile.some((p) => p.c === card) || (state.stage === 'discard' && state.early === card)) return state;
   if (mayLead(state, pid)) {
     if (!state.hands[pid].includes(card)) throw new RuleError('That isn’t one of your cards.');
     const s = clone(state);
