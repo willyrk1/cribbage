@@ -127,9 +127,9 @@ test('31 is 2 points, not 3, and starts again', () => {
   assert.equal(s.turn, 'b');
 });
 test('can’t go past 31; a repeated card changes nothing', () => {
-  const s = run(pegging('Tc 9c 2c 5c', 'Td Qd 8d 7d'), 'aTc bTd');
+  const s = run(pegging('Tc 9c 2c 5c', 'Td Ad 2d 7d'), 'aTc bTd');
   const t = E.playCard(s, 'a', C('9c'));
-  assert.throws(() => E.playCard(t, 'a', C('5c')), /past 31/);
+  assert.throws(() => E.playCard(t, 'b', C('7d')), /past 31/);
   assert.equal(E.playCard(t, 'a', C('9c')), t);
 });
 test('a whole hand: last card, then hands counted in order', () => {
@@ -153,6 +153,18 @@ test('a whole hand: last card, then hands counted in order', () => {
 test('a last card plays itself, but a choice of two does not', () => {
   const s = run(pegging('Tc 6c 9c 3c', 'Td 5d 4d Kh'), 'aTc bTd a6c b5d a9c');
   assert.deepEqual([s.left.a.length, s.left.b.length, s.turn], [1, 2, 'b']);
+});
+test('the only card that fits plays itself', () => {
+  // At 30 only the ace fits, and the other player leads next.
+  let s = run(pegging('Td Qd 5h 6h', 'Ks As Kc Kh'), 'aTd bKs aQd');
+  assert.deepEqual([s.pile.at(-1), s.turn, s.score.b, E.currentCount(s)], [{ c: C('As'), pid: 'b' }, 'a', 2, 0]);
+  assert.equal(E.playCard(s, 'a', C('Qd')), s); // a retry changes nothing
+  // After a go, the same goes for whoever carries on.
+  s = run(pegging('Tc 9c 2c 5c', 'Td 9d 8d 7d'), 'aTc bTd a9c');
+  assert.deepEqual([s.pile.at(-1).c, s.score.a, s.turn], [C('2c'), 2, 'b']);
+  // With two that fit there is a choice.
+  s = run(pegging('Td 9d 5h 6h', 'Ks As 2c Kh'), 'aTd bKs a9d');
+  assert.deepEqual([s.pile.length, s.turn], [3, 'b']);
 });
 const choosing = (next, score = 0) => {
   const s = E.startMatch(lobby());
@@ -220,6 +232,7 @@ test('hundreds of random games all finish properly', () => {
       else {
         const ok = s.left[pid].filter((c) => E.fits(s, c));
         assert.ok(ok.length, 'has a turn but no card');
+        assert.ok(ok.length > 1, 'was asked to play the only card that fits');
         s = E.playCard(s, pid, ok[Math.floor(Math.random() * ok.length)]);
       }
       if (s.stage !== 'discard') assert.equal(new Set([...s.hands.a, ...s.hands.b, ...s.crib, s.starter]).size, 13);

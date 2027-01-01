@@ -6,7 +6,7 @@
 export class RuleError extends Error {}
 
 /** Always the same as VERSION in version.js. Browsers can mix old and new files, and the game won't go on until these agree. */
-export const RULES = 4;
+export const RULES = 5;
 
 export const TARGET = 121;
 export const MAX_PLAYERS = 2;
@@ -186,7 +186,8 @@ export const hasDiscarded = (s, pid) => s.hands[pid]?.length === 4;
 export const currentCards = (s) => s.pile.slice(s.from).map((p) => p.c);
 export const currentCount = (s) => total(currentCards(s));
 export const fits = (s, card) => currentCount(s) + valueOf(card) <= 31;
-const canPlay = (s, pid) => s.left[pid].some((c) => fits(s, c));
+const playable = (s, pid) => s.left[pid].filter((c) => fits(s, c));
+const canPlay = (s, pid) => playable(s, pid).length > 0;
 
 /** The dealer never leads, so the other player needn't wait for them to choose for the crib (unless a jack is about to end the game). */
 const runsAhead = (s, pid) => s.phase === 'play' && s.stage === 'discard' && pid !== s.dealer && hasDiscarded(s, pid)
@@ -269,8 +270,12 @@ export function playCard(state, pid, card) {
   const s = clone(state);
   s.t++;
   lay(s, pid, card);
-  // Nobody has to wait for a last card: there is no choice about it.
-  while (s.stage === 'peg' && s.phase === 'play' && s.left[s.turn].length === 1) lay(s, s.turn, s.left[s.turn][0]);
+  // Nobody has to wait for somebody with only one card they can play: there is no choice about it.
+  while (s.stage === 'peg' && s.phase === 'play') {
+    const only = playable(s, s.turn);
+    if (only.length !== 1) break;
+    lay(s, s.turn, only[0]);
+  }
   return s;
 }
 

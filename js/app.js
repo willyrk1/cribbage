@@ -7,7 +7,7 @@ import { newer, askSite, justTried, update } from './update.js';
 import { VERSION } from './version.js';
 
 /** A browser can have kept some older files. Old rules with a new version number once lost a card, so nobody plays like that. */
-const mixed = [4, E.RULES].some((v) => v !== VERSION);
+const mixed = [5, E.RULES].some((v) => v !== VERSION);
 
 const $ = (s, el = document) => el.querySelector(s);
 const app = $('#app');
@@ -516,7 +516,7 @@ const HELP = `<h2>How to play</h2><p>Be the first to 121 points. The game counts
   <li><b>The turned-up card</b> counts as part of both hands and the crib. If it’s a jack, the dealer gets 2.</li>
   <li><b>The play.</b> Take turns to put a card down, adding up as you go. Picture cards are 10 and aces are 1. The total can’t go past 31.</li>
   <li><b>Points as you play:</b> 2 for making 15 or 31, 2 for a pair, 6 for three of a kind, 12 for four, and a point a card for a run of three or more, in any order.</li>
-  <li><b>Go.</b> If you can’t play without passing 31, the game says “go” for you. The last one to play gets 1, and the count starts again. Your last card is played for you.</li>
+  <li><b>Go.</b> If you can’t play without passing 31, the game says “go” for you. The last one to play gets 1, and the count starts again. When only one of your cards can be played, it’s played for you.</li>
   <li><b>No waiting.</b> If it’s not your crib, you can play your first card while the dealer is still choosing. After counting, you can start the next hand while the other player is still looking.</li>
   <li><b>Counting the hands.</b> 2 for every way to make 15, 2 for each pair, a point a card for each run, 4 or 5 for a flush, and 1 for the jack of the turned-up suit.</li>
   <li><b>The order matters.</b> The dealer counts last, crib and all, and the first to 121 wins on the spot.</li>

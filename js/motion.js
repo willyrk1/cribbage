@@ -67,7 +67,7 @@ export function play(before, now) {
   for (const el of cards()) {
     const id = +el.dataset.card;
     here.add(id);
-    // Last cards play themselves, so several can arrive at once. They go down one after another.
+    // Cards played without a choice play themselves, so several can arrive at once. They go down one after another.
     const delay = last.pile.has(id) && !was.pile.has(id) ? 450 * played++ : 0;
     if (dealt && deck) fly(el, deck, { delay: 90 * n++ });
     else if (before.has(id)) fly(el, before.get(id), { delay });

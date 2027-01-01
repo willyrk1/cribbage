@@ -38,7 +38,7 @@ When there's a new version, anyone with an older copy open sees **Time to update
 ## Rules used
 
 - Six cards each, two to the crib, first to 121. The low cut deals first, and the loser deals the next game.
-- A player's last card is played for them, because there is nothing to choose.
+- When a player has only one card they can play, it is played for them, because there is nothing to choose.
 - All counting is automatic, including "go", so there is no muggins (claiming points somebody missed).
 - 31 is 2 points. The last card, or the last before a go, is 1. A jack turned up is 2 to the dealer.
 - A four-card flush counts in the hand but not in the crib, which needs all five.
