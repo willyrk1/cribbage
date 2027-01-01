@@ -49,7 +49,7 @@ When there's a new version, anyone with an older copy open sees **Time to update
 The two screens can be at different stages:
 
 - Whoever isn't dealing sees the turned-up card and can play their first card while the dealer is still choosing for the crib. The dealer sees neither card until they have chosen.
-- Whoever finishes counting first can start the next hand. The other player carries on counting, then catches up.
+- Whoever finishes counting first can start the next hand. The other player carries on counting, then catches up. **See the last count** brings it back until the next one.
 
 ## Good to know
 

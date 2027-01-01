@@ -163,6 +163,12 @@ dialog input { min-height: 48px; font-size: 17px; border: 1px solid var(--line);
 dialog p.small { font-size: 15px; color: var(--muted); margin-top: 16px; }
 dialog p.note { font-weight: 600; margin-top: 12px; }
 dialog .link { color: var(--muted); }
+/* The last count: three hands, so keep each one small. The points are in its heading. */
+dialog h3 { margin: 14px 0 6px; }
+dialog .shown { --w: 36px; justify-content: flex-start; }
+dialog .items { display: block; margin: 4px 0 0; padding: 0; }
+dialog .items li { padding: 1px 0; border-color: var(--line); }
+dialog .sum { display: none; }
 .scores { width: 100%; border-collapse: collapse; font-size: 18px; margin-top: 12px; font-variant-numeric: tabular-nums; }
 .scores th { font-size: 14px; color: var(--muted); font-weight: 600; }
 .scores th, .scores td { padding: 9px 4px; text-align: right; border-bottom: 1px solid #dde5e6; }

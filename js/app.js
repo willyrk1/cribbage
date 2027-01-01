@@ -35,6 +35,8 @@ let pid = null;
 let selected = new Set(); // cards in my hand that are lifted up
 let selectedFor = null; // the moment they were chosen in; they are put down when it passes
 let reveal = { key: null, step: 0 }; // how far through counting this hand this screen is
+const LOOK = 1200; // the button under a count waits this many ms, so that tapping twice doesn't rush past it
+let looking = { at: null, since: 0 }; // which count this is, and when it came up
 let drag = null;
 let busy = false;
 let seen = null; // the last move announced: { key, waiting }
@@ -168,6 +170,12 @@ function step(s) {
   if (reveal.key !== key) reveal = { key, step: s.ready[pid] ? s.show.steps.length : 0 };
   return reveal.step;
 }
+/** Has this count only just come up? */
+function justShown(s) {
+  const at = `${s.t}:${step(s)}`;
+  if (looking.at !== at) { looking = { at, since: Date.now() }; setTimeout(render, LOOK + 20); }
+  return Date.now() - looking.since < LOOK;
+}
 const counted = (s) => !s.show || step(s) >= s.show.steps.length;
 /** The scores to show, which must not give away hands that haven't been counted on this screen. */
 function scores(s) {
@@ -288,14 +296,16 @@ function statusLine(s) {
   return `<b>${head}</b><button class="said ${points ? 'points' : ''}" data-do="moves" aria-label="See the moves in this hand">${text || 'See the moves'}</button>`;
 }
 
+/** A hand or crib with everything that counts in it. */
+function countHtml(x, starter) {
+  const rows = x.items.map(((sofar) => (i) => `<li><span>${capital(i.what)}</span><span class="with">${i.cards.map((c) => `<i class="${red(c)}">${short(c)}</i>`).join(' ')}</span><b>${sofar += i.points}</b></li>`)(0)).join('');
+  return `<div class="count"><div class="shown">${x.cards.map((c) => card(c)).join('')}<span class="plus">+</span>${card(starter, '', 'deck')}</div>
+    ${rows ? `<ul class="items">${rows}</ul>` : ''}<p class="sum">${x.points ? plural(x.points, 'point') : 'Nothing at all: “nineteen”!'}</p></div>`;
+}
+
 function tableHtml(s) {
   const n = step(s);
-  if (n) {
-    const x = s.show.steps[n - 1];
-    const rows = x.items.map(((sofar) => (i) => `<li><span>${capital(i.what)}</span><span class="with">${i.cards.map((c) => `<i class="${red(c)}">${short(c)}</i>`).join(' ')}</span><b>${sofar += i.points}</b></li>`)(0)).join('');
-    return `<div class="count"><div class="shown">${x.cards.map((c) => card(c)).join('')}<span class="plus">+</span>${card(s.starter, '', 'deck')}</div>
-      ${rows ? `<ul class="items">${rows}</ul>` : ''}<p class="sum">${x.points ? plural(x.points, 'point') : 'Nothing at all: “nineteen”!'}</p></div>`;
-  }
+  if (n) return countHtml(s.show.steps[n - 1], s.starter);
   const them = otherId();
   const theirs = s.stage === 'discard' ? s.hands[them].length : s.left[them].length;
   const crib = `<div class="spot"><div id="crib" class="slot">${s.crib.length ? down(1) : ''}</div><small>${capital(esc(whose(s.dealer)))} crib${s.crib.length ? ` (${s.crib.length})` : ''}</small></div>`;
@@ -304,7 +314,7 @@ function tableHtml(s) {
   const count = s.stage === 'peg' ? `<div class="tally" aria-label="Count ${E.currentCount(s)}"><b>${E.currentCount(s)}</b><small>count</small></div>` : '';
   return `<div class="theirs"><div id="theirs">${down(theirs)}</div></div>
     <div class="middle">${deck}${crib}${count}</div>
-    <div class="pile">${pile || `<p class="empty">${s.stage === 'discard' ? 'Each of you puts two cards in the crib.' : ''}</p>`}</div>`;
+    <div class="pile">${pile || (s.stage === 'discard' && s.prev ? '<button class="link" data-do="lastCount">See the last count</button>' : `<p class="empty">${s.stage === 'discard' ? 'Each of you puts two cards in the crib.' : ''}</p>`)}</div>`;
 }
 
 function trayHtml(s) {
@@ -313,14 +323,14 @@ function trayHtml(s) {
   const n = step(s);
   if (n !== null && !counted(s)) {
     const next = s.show.steps[n];
-    return `<div class="actions">${button(`Count ${esc(whose(next.pid))} ${next.crib ? 'crib' : 'hand'}`, 'next')}</div>`;
+    return `<div class="actions">${button(`Count ${esc(whose(next.pid))} ${next.crib ? 'crib' : 'hand'}`, 'next', justShown(s))}</div>`;
   }
   const waiting = `<p class="hint">Waiting for ${them}…</p>`;
   if (s.phase === 'over') {
     const asked = s.ready[otherId()] ? `<p class="hint">${them} wants to play again.</p>` : '';
     return `${s.ready[pid] ? waiting : asked}<div class="actions"><button class="btn" data-do="results">See the result</button>${s.ready[pid] ? '' : button('Play again', 'ready')}</div>`;
   }
-  if (n !== null) return s.ready[pid] ? `${waiting}<div class="actions"></div>` : `<div class="actions">${button('Next hand', 'ready')}</div>`;
+  if (n !== null) return s.ready[pid] ? `${waiting}<div class="actions"></div>` : `<div class="actions">${button('Next hand', 'ready', justShown(s))}</div>`;
 
   let hint, action = '', hand;
   if (s.stage === 'discard') {
@@ -382,10 +392,11 @@ function render() {
     // Background updates must not eat what somebody is typing.
     const field = app.contains(document.activeElement) && document.activeElement.name;
     const typed = Object.fromEntries([...app.querySelectorAll('input')].map((i) => [i.name, i.value]));
-    const places = motion.snapshot();
+    const places = motion.snapshot(), scrolled = $('.table')?.scrollTop;
     app.innerHTML = lastHtml = html;
     for (const i of app.querySelectorAll('input')) if (typed[i.name] !== undefined) i.value = typed[i.name];
     if (field) $(`[name="${field}"]`, app)?.focus();
+    if (scrolled && $('.table')) $('.table').scrollTop = scrolled;
     motion.play(places, playing ? { code: room.code, match: s.match, round: s.round, players: s.players, view: scores(s), tossed: s.crib } : null);
   }
   // First in the title, so it still shows when the tab or taskbar button cuts it short.
@@ -479,7 +490,7 @@ const HELP = `<h2>How to play</h2><p>Be the first to 121 points. The game counts
   <li><b>No waiting.</b> If it’s not your crib, you can play your first card while the dealer is still choosing. After counting, you can start the next hand while the other player is still looking.</li>
   <li><b>Counting the hands.</b> 2 for every way to make 15, 2 for each pair, a point a card for each run, 4 or 5 for a flush, and 1 for the jack of the turned-up suit.</li>
   <li><b>The order matters.</b> The dealer counts last, crib and all, and the first to 121 wins on the spot.</li>
-  <li><b>Missed something?</b> Tap the words above the table to see every move in this hand.</li>
+  <li><b>Missed something?</b> Tap the words above the table to see every move in this hand, and the last count.</li>
   <li><b>Lost your connection?</b> Just open the link again. Nothing is lost.</li></ul>
   <div class="stack"><button class="btn main" data-do="close">Got it</button></div>`;
 
@@ -585,7 +596,13 @@ const actions = {
     const s = state();
     const rows = s.log.filter((e) => e.round === s.round || (e.k === 'cut' && s.round === 1)).filter((e) => e.k !== 'show' || counted(s));
     show(`<h2>This hand</h2><ol class="moves">${rows.map((e) => `<li class="${e.points ? 'scored' : ''}">${esc(eventText(e, pid))}</li>`).join('')}</ol>
+      <div class="stack"><button class="btn main" data-do="close">Close</button>${s.prev && !s.show ? '<button class="btn" data-do="lastCount">See the last count</button>' : ''}</div>`, 'moves');
+  },
+  lastCount() {
+    const { show: { steps }, starter } = state().prev;
+    show(`<h2>The last count</h2>${steps.map((x) => `<h3>${capital(esc(whose(x.pid)))} ${x.crib ? 'crib' : 'hand'}: ${x.points}</h3>${countHtml(x, starter)}`).join('')}
       <div class="stack"><button class="btn main" data-do="close">Close</button></div>`, 'moves');
+    dialog.scrollTop = 0;
   },
   player(id) {
     if (id === pid) return actions.menu();

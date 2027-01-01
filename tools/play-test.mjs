@@ -87,9 +87,10 @@ async function phone(debug, host, name, width, height) {
   const finger = (type, p) => cmd('Input.dispatchTouchEvent', { type, touchPoints: p ? [{ x: p[0], y: p[1] }] : [] });
   const at = (sel) => js(`const e=document.querySelector(${JSON.stringify(sel)}); if(!e) return null; const b=e.getBoundingClientRect(); return [b.left+b.width/2,b.top+b.height/2]`);
   const tap = async (sel) => {
-    const p = await until(sel, () => at(sel), 4000).catch((e) => { throw Error(`${name}: ${e.message}`); });
+    const p = await until(sel, () => at(`${sel}:not(:disabled)`), 4000).catch((e) => { throw Error(`${name}: ${e.message}`); });
     await finger('touchStart', p); await finger('touchEnd'); await wait(15);
   };
+  const poke = async (p) => { await finger('touchStart', p); await finger('touchEnd'); };
   const drag = async (sel, to, during) => {
     const a = await at(sel);
     await finger('touchStart', a);
@@ -110,18 +111,21 @@ async function phone(debug, host, name, width, height) {
     return [...new Set(bad)].join('; ')`);
   const go = (url) => cmd('Page.navigate', { url });
   const key = async (k, code) => { for (const type of ['keyDown', 'keyUp']) await cmd('Input.dispatchKeyEvent', { type, key: k, code: k, windowsVirtualKeyCode: code }); };
-  return { name, key, js, tap, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
+  return { name, key, js, tap, poke, drag, at, state, shot, layout, size, calm, errors, go, url: `http://${host}:${port}/`, close: () => ws.close() };
 }
 
 const E = await import('../js/engine.js');
 const shown = (p) => p.js(`return document.querySelector('.actions .btn.main:not(:disabled)')?.dataset.do||''`);
 const lifted = (p) => p.js(`return document.querySelectorAll('.hand .sel').length`);
 
+/** Counts every hand. The button rests for a moment each time. */
+const countAll = async (p) => { while (await until(`${p.name}’s count button`, () => shown(p)) === 'next') await p.tap('[data-do=next]'); };
+
 /** One tap-driven move by whoever the game is waiting for. Returns what it was. */
 async function move(phones, game) {
   for (const p of phones) {
     const s = E.seenBy(game, p.pid, !!game.prev && p.done === game.prev.t); // the two can be at different stages
-    if (s.show && await shown(p) === 'next') { await p.tap('[data-do=next]'); return 'count'; }
+    if (s.show && await until(`${p.name}’s count button`, () => shown(p)) === 'next') { await p.tap('[data-do=next]'); return 'count'; }
     if (!E.awaits(s, p.pid) && !(s.phase === 'over')) continue;
     if (s.show) { await until(`${p.name} next hand`, async () => await shown(p) === 'ready'); p.done = s.t; await p.tap('.actions [data-do=ready]'); await until('the next hand', () => p.js(`return document.querySelectorAll('.hand .card').length===6`)); return 'ready'; }
     if (s.stage === 'discard') {
@@ -303,7 +307,7 @@ try {
   const { v } = await saved();
   await bob.js(`document.querySelector('#dialog').close()`);
   for (const c of (await bob.state()).hands[bob.pid].slice(-2)) await bob.tap(`.hand [data-id="${c}"]`);
-  await bob.tap('.actions [data-do=discard]'); await wait(500);
+  await bob.poke(await bob.at('.actions [data-do=discard]')); await wait(500); // the question may be in the way, which is the point
   ok('an old copy cannot move', (await saved()).v === v && !!await asked(bob));
 
   // A Rackety game has Rackety's version number, which means nothing here.
@@ -361,15 +365,23 @@ try {
   await wait(1800); await ann.shot('last-cards-ann'); await bob.shot('last-cards-bob');
   for (const p of both) { const bad = await p.layout(); ok(`${p.name}’s screen fits all that`, !bad, bad); }
 
-  await bob.tap('[data-do=next]');
+  // Tapping on and on, as people do when the signal is slow, must not rush past what there is to see.
+  await bob.js(`window.saw=[]; new MutationObserver(()=>{const h=document.querySelector('.status b')?.textContent; if(saw.at(-1)?.[0]!==h) saw.push([h,Date.now()])}).observe(document.body,{childList:true,subtree:true})`);
+  const button = await bob.at('.actions .btn.main');
+  for (let i = 0; i < 12; i++) { await bob.poke(button); await wait(120); }
+  const saw = await bob.js('return saw.map(([h,at],i)=>h+" "+((saw[i+1]?.[1]??Date.now())-at)+"ms")');
+  ok('tapping on and on does not rush the count', (await bob.js('return saw.every(([,at],i)=>!saw[i+1]||saw[i+1][1]-at>=1000)')) && !/Your turn/.test(saw.join()), saw.join(', '));
+
+  await until('a button to press', () => shown(bob));
   const bobSaw = await text(bob);
   while ((await ann.state()).round === 1) await move([ann], await ann.state());
+  await until('Ann’s next hand', async () => (await count(ann, '.hand .card')) === 6);
   await move([ann], await ann.state()); await wait(400);
   ok('Ann is choosing in the next hand', (await ann.state()).hands[ann.pid].length === 4);
   ok('Bob is still counting, undisturbed', await text(bob) === bobSaw, await text(bob));
   await bob.js('location.reload()'); await wait(300);
   await until('the count after a reload', () => bob.at('[data-do=next]'));
-  while (await shown(bob) === 'next') await bob.tap('[data-do=next]');
+  await countAll(bob);
   await bob.tap('.actions [data-do=ready]');
   await until('Bob’s next hand', async () => (await count(bob, '.hand .card')) === 6);
   ok('then Bob catches up', (await ann.state()).round === 2);
@@ -377,16 +389,23 @@ try {
   await bob.js('location.reload()'); await wait(300);
   await until('the hand after a reload', async () => (await count(bob, '.hand .card')) === 6);
   ok('and does not count it twice', true);
+  await wait(900); await bob.shot('next-hand');
+  await bob.tap('[data-do=lastCount]');
+  ok('but can look back at it', await count(bob, 'dialog[open] .count') === 3 && await bob.js(`const d=document.querySelector('dialog'); return d.scrollWidth<=d.clientWidth`));
+  await wait(300); await bob.shot('last-count');
+  await bob.js(`document.querySelector('dialog [data-do=close]').scrollIntoView()`); await bob.tap('dialog [data-do=close]');
   await move([bob], await ann.state());
   ok('and plays on', (await ann.state()).hands[bob.pid].length === 4);
   }
   if (part === 'game') {
   console.log('To the end of the game');
   for (const p of both) await p.calm(true);
+  // Most of the way there, as every count takes its time.
+  await ann.js(`const at='/db/rooms/'+location.hash.slice(1)+'/game.json', g=await (await fetch(at)).json(), s=JSON.parse(g.s); for (const p of s.players) s.score[p.id]=s.back[p.id]=75; const r=await fetch(at,{method:'PUT',body:JSON.stringify({...g,v:g.v+1,s:JSON.stringify(s)})}); if(!r.ok) throw Error('refused')`);
   const stop = Date.now() + 80000;
   for (s = await ann.state(); s.phase === 'play' && Date.now() < stop; s = await ann.state()) { await move(both, s); }
   ok('the game finishes', s.phase === 'over', `${JSON.stringify(s.score)}`);
-  for (const p of both) { while (await shown(p) === 'next') await p.tap('[data-do=next]'); }
+  for (const p of both) await countAll(p);
   await until('the result', () => ann.at('dialog[open] .scores')); await until('the result', () => bob.at('dialog[open] .scores'));
   const winner = s.result.winner === ann.pid ? ann : bob;
   ok('the winner is told', (await winner.js(`return document.querySelector('dialog h2').textContent`)) === 'You won!');
