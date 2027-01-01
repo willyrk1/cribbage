@@ -1,13 +1,15 @@
+// Rackety and Cribbage each have a copy of this file. Keep them the same: `npm run shared`.
 // Local stand-in for GitHub Pages + Firebase: serves the site and mimics the small part of the
 // Realtime Database API the game uses, including the version checks from Rackety's database.rules.json.
-// Usage: npm run dev      Data is in memory only.
+// Usage: npm run dev      Data is in memory only. The Admin password is "test".
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { KEY, NAME, DEV_PORT } from '../js/game.js';
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..');
-const port = Number(process.env.PORT || 5179);
+const port = Number(process.env.PORT || DEV_PORT);
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml' };
 const rooms = {};
 const streams = {};
@@ -17,9 +19,19 @@ const send = (code, event, data) => {
   for (const res of streams[code] || []) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 };
 
-async function db(req, res, parts) {
+async function signIn(req, res) {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  const body = JSON.parse(raw);
+  const ok = body.password === 'test' || body.refresh_token === 'dev-refresh';
+  res.writeHead(ok ? 200 : 400, { 'content-type': 'application/json' })
+    .end(JSON.stringify(ok ? { idToken: 'dev-admin', refreshToken: 'dev-refresh', id_token: 'dev-admin', refresh_token: 'dev-refresh' } : { error: { message: 'INVALID_LOGIN_CREDENTIALS' } }));
+}
+
+async function db(req, res, parts, isAdmin) {
   const [, code, kind, pid] = parts;
   const reply = (status, data) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(data));
+  if (req.method === 'GET' && parts.join() === 'rooms' && isAdmin) return reply(200, rooms);
   if (parts[0] !== 'rooms' || !/^[A-Z]{5}$/.test(code || '')) return reply(401, { error: 'Permission denied' });
   const room = rooms[code];
   if (req.method === 'GET' && (req.headers.accept || '').includes('text/event-stream')) {
@@ -44,6 +56,11 @@ async function db(req, res, parts) {
     send(code, 'put', { path: '/game', data: body });
     return reply(200, body);
   }
+  if (kind === 'closed' && isAdmin && room && typeof body === 'boolean') {
+    room.closed = body;
+    send(code, 'put', { path: '/closed', data: body });
+    return reply(200, body);
+  }
   if (kind === 'presence' && pid && pid.length < 20 && room) {
     const now = Date.now();
     (room.presence ||= {})[pid] = now;
@@ -54,19 +71,21 @@ async function db(req, res, parts) {
 }
 
 http.createServer(async (req, res) => {
-  const { pathname } = new URL(req.url, 'http://x');
+  const { pathname, searchParams } = new URL(req.url, 'http://x');
   const url = decodeURIComponent(pathname);
   if (url === '/dev/down' || url === '/dev/up') {
     down = url === '/dev/down';
     if (down) for (const s of Object.values(streams)) for (const r of s) r.destroy();
     return res.end('ok');
   }
+  if (url === '/auth/accounts:signInWithPassword' || url === '/auth/token') return signIn(req, res).catch(() => res.writeHead(400).end());
   if (url.startsWith('/db/')) {
     if (down) return req.socket.destroy();
-    return db(req, res, url.slice(4).replace(/\.json$/, '').split('/')).catch(() => res.writeHead(400).end());
+    return db(req, res, url.slice(4).replace(/\.json$/, '').split('/'), searchParams.get('auth') === 'dev-admin').catch(() => res.writeHead(400).end());
   }
   if (url === '/config.js' && !process.env.LIVE) { // LIVE=1 uses the real database
-    return res.writeHead(200, { 'content-type': types['.js'] }).end("window.CRIBBAGE_DB = location.origin + '/db';");
+    const set = `window.${KEY.toUpperCase()}`;
+    return res.writeHead(200, { 'content-type': types['.js'] }).end(`${set}_DB = location.origin + '/db'; ${set}_AUTH = location.origin + '/auth'; ${set}_API_KEY = 'dev';`);
   }
   const file = path.join(root, url === '/' ? 'index.html' : url);
   try {
@@ -74,6 +93,6 @@ http.createServer(async (req, res) => {
     const data = await readFile(file);
     res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' }).end(data);
   } catch { res.writeHead(404).end('Not found'); }
-}).listen(port, () => console.log(`Cribbage dev server: http://localhost:${port}`));
+}).listen(port, () => console.log(`${NAME} dev server: http://localhost:${port}`));
 
 setInterval(() => { for (const c in streams) send(c, 'keep-alive', null); }, 30_000);
